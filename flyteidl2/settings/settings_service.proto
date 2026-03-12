@@ -1,0 +1,164 @@
+syntax = "proto3";
+
+package flyteidl2.settings;
+
+import "buf/validate/validate.proto";
+import "flyteidl2/settings/settings_definition.proto";
+
+option go_package = "github.com/flyteorg/flyte/v2/gen/go/flyteidl2/settings";
+
+// GetSettingsRequest fetches resolved effective settings at the scope implied
+// by the key. Scope is inferred from which key fields are populated:
+//   org only          → org scope
+//   org + domain      → domain scope
+//   org + domain + project → project scope
+// Settings are inherited from parent scopes where not explicitly overridden.
+message GetSettingsRequest {
+  SettingsKey key = 1 [(buf.validate.field).required = true];
+}
+
+// GetSettingsResponse contains resolved effective settings and per-setting
+// provenance indicating which scope provided each value.
+message GetSettingsResponse {
+  // The key identifying this settings record.
+  SettingsKey key = 1;
+
+  // Resolved effective settings at the requested scope.
+  Settings settings = 2;
+
+  // Per-setting source level. Keys are dot-separated field paths
+  // (e.g. "run.default_queue", "task_resource.defaults.min_cpu").
+  // Only present for settings with state = SETTING_STATE_VALUE.
+  map<string, SettingScopeLevel> sources = 3;
+}
+
+// GetSettingsForEditRequest fetches resolved effective settings at the scope
+// implied by the key, along with the version for optimistic locking on update.
+message GetSettingsForEditRequest {
+  SettingsKey key = 1 [(buf.validate.field).required = true];
+}
+
+// GetSettingsForEditResponse contains resolved effective settings, per-setting
+// provenance, and the current version for use in a subsequent UpdateSettings call.
+message GetSettingsForEditResponse {
+  // The key identifying this settings record.
+  SettingsKey key = 1;
+
+  // Resolved effective settings at the requested scope.
+  Settings settings = 2;
+
+  // Per-setting source level. Keys are dot-separated field paths
+  // (e.g. "run.default_queue", "task_resource.defaults.min_cpu").
+  // Only present for settings with state = SETTING_STATE_VALUE.
+  map<string, SettingScopeLevel> sources = 3;
+
+  // Current version of the settings record, for use in optimistic locking.
+  uint64 version = 4;
+}
+
+// GetSettingsForEditRawRequest fetches the raw settings blob at the scope
+// implied by the key, for use in a subsequent UpdateSettingsRaw call.
+message GetSettingsForEditRawRequest {
+  SettingsKey key = 1 [(buf.validate.field).required = true];
+}
+
+// GetSettingsForEditRawResponse contains the raw settings blob and current
+// version for use in optimistic locking.
+message GetSettingsForEditRawResponse {
+  SettingsKey key = 1;
+
+  // The raw settings blob as stored.
+  string data = 2;
+
+  uint64 version = 3;
+}
+
+// CreateSettingsRequest creates a new settings record at the scope implied
+// by the key. Fails if a settings record already exists at that scope.
+message CreateSettingsRequest {
+  SettingsKey key = 1 [(buf.validate.field).required = true];
+  Settings settings = 2 [(buf.validate.field).required = true];
+}
+
+// CreateSettingsResponse contains the created settings and initial version number.
+message CreateSettingsResponse {
+  SettingsKey key = 1;
+  Settings settings = 2;
+  uint64 version = 3;
+}
+
+// UpdateSettingsRequest upserts strongly-typed settings at the scope implied
+// by the key. Uses optimistic locking: version must match the current stored
+// version. Use version = 0 when creating a settings record for the first time.
+message UpdateSettingsRequest {
+  SettingsKey key = 1 [(buf.validate.field).required = true];
+  Settings settings = 2 [(buf.validate.field).required = true];
+
+  // Current version of the settings record. Must match the server version.
+  uint64 version = 3;
+}
+
+// UpdateSettingsResponse contains the updated settings and new version number.
+message UpdateSettingsResponse {
+  SettingsKey key = 1;
+  Settings settings = 2;
+  uint64 version = 3;
+}
+
+// UpdateSettingsRawRequest upserts unstructured settings at the scope implied
+// by the key. Intended for clients that are not up to date with the current
+// settings schema. Uses optimistic locking: version must match the current
+// stored version. Use version = 0 when creating a settings record for the
+// first time.
+message UpdateSettingsRawRequest {
+  SettingsKey key = 1 [(buf.validate.field).required = true];
+
+  // Serialized settings blob.
+  string data = 2 [(buf.validate.field).string.min_len = 1];
+
+  // Current version of the settings record. Must match the server version.
+  uint64 version = 3;
+}
+
+// UpdateSettingsRawResponse contains the stored raw settings and new version number.
+message UpdateSettingsRawResponse {
+  SettingsKey key = 1;
+
+  // The raw settings blob as stored.
+  string data = 2;
+
+  uint64 version = 3;
+}
+
+service SettingsService {
+  // GetSettings returns resolved effective settings at the scope implied by
+  // the key, incorporating inherited values from parent scopes.
+  // Per-setting provenance indicates which scope provided each value.
+  rpc GetSettings(GetSettingsRequest) returns (GetSettingsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+
+  // CreateSettings creates a new settings record at the scope implied by the key.
+  // Fails if a settings record already exists at that scope.
+  rpc CreateSettings(CreateSettingsRequest) returns (CreateSettingsResponse) {}
+
+  // GetSettingsForEdit returns resolved effective settings at the requested
+  // scope, along with the current version for use in a subsequent update.
+  rpc GetSettingsForEdit(GetSettingsForEditRequest) returns (GetSettingsForEditResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+
+  // GetSettingsForEditRaw returns the raw settings blob at the requested scope,
+  // along with the current version for use in a subsequent UpdateSettingsRaw call.
+  rpc GetSettingsForEditRaw(GetSettingsForEditRawRequest) returns (GetSettingsForEditRawResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+
+  // UpdateSettings upserts strongly-typed settings at the scope implied by
+  // the key. Uses optimistic locking via the version field.
+  rpc UpdateSettings(UpdateSettingsRequest) returns (UpdateSettingsResponse) {}
+
+  // UpdateSettingsRaw upserts unstructured settings at the scope implied by
+  // the key. For clients not up to date with the current settings schema.
+  rpc UpdateSettingsRaw(UpdateSettingsRawRequest) returns (UpdateSettingsRawResponse) {}
+}

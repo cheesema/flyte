@@ -1,0 +1,117 @@
+syntax = "proto3";
+
+package flyteidl2.settings;
+
+import "buf/validate/validate.proto";
+
+option go_package = "github.com/flyteorg/flyte/v2/gen/go/flyteidl2/settings";
+
+// SettingState controls how a setting at a given scope behaves.
+// INHERIT is the default: if no state is explicitly set, the value is
+// inherited from the parent scope.
+enum SettingState {
+  // Delegate to the parent scope. This is the default.
+  SETTING_STATE_INHERIT = 0;
+
+  // Explicitly no value at this scope. Stops the inheritance chain.
+  SETTING_STATE_UNSET = 1;
+
+  // A value is explicitly set at this scope.
+  SETTING_STATE_VALUE = 2;
+}
+
+// SettingScopeLevel identifies which scope level a resolved setting came from.
+enum SettingScopeLevel {
+  SETTING_SCOPE_LEVEL_ORG = 0;
+  SETTING_SCOPE_LEVEL_DOMAIN = 1;
+  SETTING_SCOPE_LEVEL_PROJECT = 2;
+}
+
+// StringSetting is a string-valued setting with inheritance control.
+message StringSetting {
+  SettingState state = 1;
+  string value = 2;
+}
+
+// IntSetting is an integer-valued setting with inheritance control.
+message IntSetting {
+  SettingState state = 1;
+  int64 value = 2;
+}
+
+// StringListSetting is a list-of-strings setting with inheritance control.
+message StringListSetting {
+  SettingState state = 1;
+  repeated string value = 2;
+}
+
+// StringMapSetting is a map[string]string setting with inheritance control.
+message StringMapSetting {
+  SettingState state = 1;
+  map<string, string> value = 2;
+}
+
+// SettingsKey is the storage key for a settings record.
+// domain and project are empty for org-scope and org/domain-scope records
+// respectively.
+message SettingsKey {
+  string org = 1 [(buf.validate.field).string.min_len = 1];
+  string domain = 2;
+  string project = 3;
+}
+
+// RunSettings controls workflow execution behavior.
+message RunSettings {
+  // Default queue for workflow runs.
+  StringSetting default_queue = 1;
+
+  // Maximum number of concurrent workflow runs.
+  IntSetting run_concurrency = 2;
+
+  // Maximum number of concurrent actions within a workflow run.
+  IntSetting action_concurrency = 3;
+}
+
+// SecuritySettings controls security-related configuration.
+message SecuritySettings {
+  // Kubernetes service account to use for workflow pods.
+  StringSetting service_account = 1;
+}
+
+// StorageSettings controls data storage configuration.
+message StorageSettings {
+  // URI prefix for raw output data.
+  StringSetting raw_data_path = 1;
+}
+
+// TaskResourceDefaults defines default and limit resource requests for tasks.
+message TaskResourceDefaults {
+  StringSetting min_cpu = 1;
+  StringSetting min_gpu = 2;
+  StringSetting min_memory = 3;
+  StringSetting min_storage = 4;
+  StringSetting limits_cpu = 5;
+  StringSetting limits_gpu = 6;
+  StringSetting limits_memory = 7;
+  StringSetting limits_storage = 8;
+}
+
+// TaskResourceSettings controls task resource configuration.
+message TaskResourceSettings {
+  TaskResourceDefaults defaults = 1;
+
+  // Whether resource limits should mirror requests.
+  StringSetting mirror_limits_request = 2;
+}
+
+// Settings holds all configurable settings for a scope.
+// Each field uses a typed setting wrapper supporting inherit/unset/value states.
+message Settings {
+  RunSettings run = 1;
+  SecuritySettings security = 2;
+  StorageSettings storage = 3;
+  TaskResourceSettings task_resource = 4;
+  StringListSetting labels = 5;
+  StringMapSetting annotations = 6;
+  StringMapSetting environment_variables = 7;
+}
