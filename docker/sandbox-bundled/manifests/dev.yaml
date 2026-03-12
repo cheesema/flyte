@@ -753,7 +753,7 @@ metadata:
 ---
 apiVersion: v1
 data:
-  haSharedSecret: WU1yN0NId054bTh2dkZXQw==
+  haSharedSecret: WlI3U1d1Rm44bW1JelhySw==
   proxyPassword: ""
   proxyUsername: ""
 kind: Secret
@@ -1176,7 +1176,7 @@ spec:
     metadata:
       annotations:
         checksum/config: 8f50e768255a87f078ba8b9879a0c174c3e045ffb46ac8723d2eedbe293c8d81
-        checksum/secret: 9877c737bb4cf57b7f8df78cb5bbc1f2f35c5f61992c3693a56a54b250d9b0e2
+        checksum/secret: 645eba7b9b79211a0faea66010b766196027d8afa33bd614489bb7144dc0644e
       labels:
         app: docker-registry
         release: flyte-sandbox
@@ -1334,8 +1334,6 @@ spec:
         helm.sh/chart: minio-12.6.7
     spec:
       affinity:
-        nodeAffinity: null
-        podAffinity: null
         podAntiAffinity:
           preferredDuringSchedulingIgnoredDuringExecution:
           - podAffinityTerm:
@@ -1346,7 +1344,13 @@ spec:
               topologyKey: kubernetes.io/hostname
             weight: 1
       containers:
-      - env:
+      - command:
+        - minio
+        - server
+        - /data
+        - --console-address
+        - :9001
+        env:
         - name: BITNAMI_DEBUG
           value: "false"
         - name: MINIO_SCHEME
@@ -1373,7 +1377,6 @@ spec:
           value: "9001"
         - name: MINIO_BROWSER_REDIRECT_URL
           value: http://localhost:30080/minio
-        envFrom: null
         image: docker.io/bitnami/minio:sandbox
         imagePullPolicy: Never
         livenessProbe:
@@ -1417,6 +1420,8 @@ spec:
         - -ec
         - |
           chown -R 1001:1001 /data
+          mkdir -p /data/flyte-data
+          chown 1001:1001 /data/flyte-data
         image: docker.io/bitnami/os-shell:sandbox
         imagePullPolicy: Never
         name: volume-permissions
