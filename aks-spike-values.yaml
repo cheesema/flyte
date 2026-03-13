@@ -1,0 +1,79 @@
+flyte-core-components:
+  manager:
+    kubernetes:
+      namespace: "flyte"
+  runs:
+    storagePrefix: "abfs://flyte-data"
+  actions:
+    kubernetes:
+      namespace: "flyte"
+
+configuration:
+  database:
+    username: postgres
+    password: "<set-me>"
+    host: "flyte-postgresql"
+    port: 5432
+    dbname: flyte
+    options: sslmode=disable
+    sqlite:
+      file: ""
+  storage:
+    metadataContainer: "flyte-data"
+    userDataContainer: "flyte-data"
+    provider: azure
+    providerConfig:
+      azure:
+        account: "dfflyte2spikeuksstg"
+        key: "<set-me>"
+        configUploadConcurrency: 4
+  logging:
+    level: 5
+  inline:
+    task_resources:
+      defaults:
+        cpu: 500m
+        ephemeralStorage: 0
+        gpu: 0
+        memory: 1Gi
+      limits:
+        cpu: 0
+        ephemeralStorage: 0
+        gpu: 0
+        memory: 0
+    plugins:
+      k8s:
+        default-env-from-secrets:
+          - "flyte-runtime-env"
+
+deployment:
+  image:
+    repository: dfflyte2paygacr.azurecr.io/flyte-binary-v2
+    tag: aks-spike-20260311
+    pullPolicy: Always
+  extraEnvVars:
+    - name: AZURE_STORAGE_ACCOUNT_NAME
+      value: "dfflyte2spikeuksstg"
+    - name: AZURE_STORAGE_ACCOUNT_KEY
+      value: "<set-me>"
+  resources:
+    requests:
+      cpu: "500m"
+      memory: "1Gi"
+    limits:
+      cpu: "2"
+      memory: "2Gi"
+
+service:
+  type: LoadBalancer
+
+rbac:
+  extraRules:
+    - apiGroups:
+        - ""
+      resources:
+        - namespaces
+      verbs:
+        - get
+        - list
+        - watch

@@ -773,16 +773,183 @@ func actionModelToClusterEvents(action *models.Action) []*workflow.ClusterEvent 
 	}}
 }
 
-// actionModelToDetails converts a DB Action model to an ActionDetails proto.
-func (s *RunService) actionModelToDetails(action *models.Action, actionID *common.ActionIdentifier) *workflow.ActionDetails {
+type actionSpecTask struct {
+	ID   *actionSpecTaskIdentifier `json:"id"`
+	Spec *actionSpecTaskSpec       `json:"spec"`
+}
+
+type actionSpecTaskIdentifier struct {
+	Name string `json:"name"`
+}
+
+type actionSpecTaskTemplate struct {
+	ID         *actionSpecTaskIdentifier `json:"id"`
+	Type       string                    `json:"type"`
+	TypeLegacy string                    `json:"task_type"`
+	TypeCamel  string                    `json:"taskType"`
+}
+
+type actionSpecTaskSpec struct {
+	ShortName         string                  `json:"short_name"`
+	ShortNameCamel    string                  `json:"shortName"`
+	TaskType          string                  `json:"task_type"`
+	TaskTypeCamel     string                  `json:"taskType"`
+	TaskTemplate      *actionSpecTaskTemplate `json:"task_template"`
+	TaskTemplateCamel *actionSpecTaskTemplate `json:"taskTemplate"`
+}
+
+type actionSpecNode struct {
+	Task *actionSpecTask `json:"task"`
+}
+
+type actionSpecEnvelope struct {
+	Task         *actionSpecTask `json:"task"`
+	Spec         *actionSpecNode `json:"spec"`
+	ShortName    string          `json:"short_name"`
+	ShortNameAlt string          `json:"shortName"`
+	TaskType     string          `json:"task_type"`
+	TaskTypeAlt  string          `json:"taskType"`
+}
+
+func buildActionStatus(action *models.Action) *workflow.ActionStatus {
 	status := &workflow.ActionStatus{
 		Phase:     common.ActionPhase(action.Phase),
 		StartTime: timestamppb.New(action.CreatedAt),
 		Attempts:  1,
 	}
+	endTime := time.Time{}
 	if action.EndedAt.Valid {
-		status.EndTime = timestamppb.New(action.EndedAt.Time)
+		endTime = action.EndedAt.Time
+	} else if status.Phase == common.ActionPhase_ACTION_PHASE_SUCCEEDED ||
+		status.Phase == common.ActionPhase_ACTION_PHASE_FAILED ||
+		status.Phase == common.ActionPhase_ACTION_PHASE_ABORTED {
+		endTime = action.UpdatedAt
 	}
+	if !endTime.IsZero() {
+		status.EndTime = timestamppb.New(endTime)
+		duration := uint64(0)
+		if endTime.After(action.CreatedAt) {
+			duration = uint64(endTime.Sub(action.CreatedAt) / time.Millisecond)
+		}
+		status.DurationMs = &duration
+	}
+	return status
+}
+
+func extractActionTaskMetadata(specJSON []byte) *workflow.TaskActionMetadata {
+	if len(specJSON) == 0 {
+		return nil
+	}
+
+	var spec actionSpecEnvelope
+	if err := json.Unmarshal(specJSON, &spec); err != nil {
+		return nil
+	}
+
+	taskNode := spec.Task
+	if taskNode == nil && spec.Spec != nil {
+		taskNode = spec.Spec.Task
+	}
+	if taskNode == nil {
+		return nil
+	}
+
+	shortName := ""
+	taskType := ""
+	if taskNode.Spec != nil {
+		if taskNode.Spec.ShortName != "" {
+			shortName = taskNode.Spec.ShortName
+		} else {
+			shortName = taskNode.Spec.ShortNameCamel
+		}
+		if taskNode.Spec.TaskType != "" {
+			taskType = taskNode.Spec.TaskType
+		} else if taskNode.Spec.TaskTypeCamel != "" {
+			taskType = taskNode.Spec.TaskTypeCamel
+		}
+
+		template := taskNode.Spec.TaskTemplate
+		if template == nil {
+			template = taskNode.Spec.TaskTemplateCamel
+		}
+		if template != nil {
+			if taskType == "" {
+				switch {
+				case template.Type != "":
+					taskType = template.Type
+				case template.TypeLegacy != "":
+					taskType = template.TypeLegacy
+				default:
+					taskType = template.TypeCamel
+				}
+			}
+			if taskNode.ID == nil {
+				switch {
+				case template.ID != nil && template.ID.Name != "":
+					taskNode.ID = template.ID
+				}
+			}
+		}
+	}
+	if shortName == "" {
+		if spec.ShortName != "" {
+			shortName = spec.ShortName
+		} else {
+			shortName = spec.ShortNameAlt
+		}
+	}
+	if taskType == "" {
+		if spec.TaskType != "" {
+			taskType = spec.TaskType
+		} else {
+			taskType = spec.TaskTypeAlt
+		}
+	}
+
+	var taskID *task.TaskIdentifier
+	if taskNode.ID != nil && taskNode.ID.Name != "" {
+		taskID = &task.TaskIdentifier{Name: taskNode.ID.Name}
+		if shortName == "" {
+			shortName = extractShortName(taskNode.ID.Name)
+		}
+	}
+
+	if taskID == nil && shortName == "" && taskType == "" {
+		return nil
+	}
+
+	return &workflow.TaskActionMetadata{
+		Id:        taskID,
+		TaskType:  taskType,
+		ShortName: shortName,
+	}
+}
+
+func buildActionMetadata(action *models.Action) *workflow.ActionMetadata {
+	var metadata workflow.ActionMetadata
+	hasMetadata := false
+
+	if action.ParentActionName != nil && *action.ParentActionName != "" {
+		metadata.Parent = *action.ParentActionName
+		hasMetadata = true
+	}
+
+	if taskMetadata := extractActionTaskMetadata(action.ActionSpec); taskMetadata != nil {
+		metadata.Spec = &workflow.ActionMetadata_Task{Task: taskMetadata}
+		metadata.ActionType = workflow.ActionType_ACTION_TYPE_TASK
+		hasMetadata = true
+	}
+
+	if !hasMetadata {
+		return nil
+	}
+	return &metadata
+}
+
+// actionModelToDetails converts a DB Action model to an ActionDetails proto.
+func (s *RunService) actionModelToDetails(action *models.Action, actionID *common.ActionIdentifier) *workflow.ActionDetails {
+	status := buildActionStatus(action)
+	metadata := buildActionMetadata(action)
 
 	phase := common.ActionPhase(action.Phase)
 	attempt := &workflow.ActionAttempt{
@@ -801,6 +968,7 @@ func (s *RunService) actionModelToDetails(action *models.Action, actionID *commo
 
 	return &workflow.ActionDetails{
 		Id:       actionID,
+		Metadata: metadata,
 		Status:   status,
 		Attempts: []*workflow.ActionAttempt{attempt},
 	}
@@ -917,16 +1085,8 @@ func (s *RunService) convertActionToEnrichedProto(action *models.Action) *workfl
 		Name: action.Name,
 	}
 
-	actionStatus := &workflow.ActionStatus{
-		Phase: common.ActionPhase(action.Phase),
-	}
-
-	var metadata *workflow.ActionMetadata
-	if action.ParentActionName != nil {
-		metadata = &workflow.ActionMetadata{
-			Parent: *action.ParentActionName,
-		}
-	}
+	actionStatus := buildActionStatus(action)
+	metadata := buildActionMetadata(action)
 
 	return &workflow.EnrichedAction{
 		Action: &workflow.Action{
@@ -1063,28 +1223,33 @@ func extractTaskName(specJSON []byte) string {
 	if len(specJSON) == 0 {
 		return ""
 	}
-	var spec struct {
-		Spec *struct {
-			Task *struct {
-				ID *struct {
-					Name string `json:"name"`
-				} `json:"id"`
-				Spec *struct {
-					ShortName string `json:"short_name"`
-				} `json:"spec"`
-			} `json:"task"`
-		} `json:"spec"`
-	}
+	var spec actionSpecEnvelope
 	if err := json.Unmarshal(specJSON, &spec); err != nil {
 		return ""
 	}
-	if spec.Spec != nil && spec.Spec.Task != nil {
-		if spec.Spec.Task.ID != nil && spec.Spec.Task.ID.Name != "" {
-			return spec.Spec.Task.ID.Name
+
+	taskNode := spec.Task
+	if taskNode == nil && spec.Spec != nil {
+		taskNode = spec.Spec.Task
+	}
+	if taskNode != nil {
+		if taskNode.ID != nil && taskNode.ID.Name != "" {
+			return taskNode.ID.Name
 		}
-		if spec.Spec.Task.Spec != nil && spec.Spec.Task.Spec.ShortName != "" {
-			return spec.Spec.Task.Spec.ShortName
+		if taskNode.Spec != nil {
+			if taskNode.Spec.ShortName != "" {
+				return taskNode.Spec.ShortName
+			}
+			if taskNode.Spec.ShortNameCamel != "" {
+				return taskNode.Spec.ShortNameCamel
+			}
 		}
+	}
+	if spec.ShortName != "" {
+		return spec.ShortName
+	}
+	if spec.ShortNameAlt != "" {
+		return spec.ShortNameAlt
 	}
 	return ""
 }

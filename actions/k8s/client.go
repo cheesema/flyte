@@ -9,6 +9,7 @@ import (
 
 	"connectrpc.com/connect"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/kubernetes/scheme"
@@ -41,10 +42,10 @@ type ActionUpdate struct {
 
 // ActionsClient handles all etcd/K8s TaskAction CR operations for the Actions service.
 type ActionsClient struct {
-	k8sClient       client.WithWatch
-	namespace       string
-	bufferSize      int
-	runClient       workflowconnect.InternalRunServiceClient
+	k8sClient  client.WithWatch
+	namespace  string
+	bufferSize int
+	runClient  workflowconnect.InternalRunServiceClient
 	// recordedFilter deduplicates RecordAction calls across watch reconnects.
 	recordedFilter fastcheck.Filter
 
@@ -462,9 +463,9 @@ func (c *ActionsClient) notifyRunService(ctx context.Context, taskAction *execut
 				Parent:   update.ParentActionName,
 				InputUri: taskAction.Spec.InputURI,
 			}
-			if taskAction.Spec.TaskType != "" {
+			if recordedTask := buildRecordedTaskAction(taskAction, update.ShortName); recordedTask != nil {
 				recordReq.Spec = &workflow.RecordActionRequest_Task{
-					Task: &workflow.TaskAction{},
+					Task: recordedTask,
 				}
 			}
 			if _, err := c.runClient.RecordAction(ctx, connect.NewRequest(recordReq)); err != nil {
@@ -482,9 +483,69 @@ func (c *ActionsClient) notifyRunService(ctx context.Context, taskAction *execut
 				Phase: update.Phase,
 			},
 		}
+		if isTerminalPhase(update.Phase) {
+			if endTime := latestPhaseTransitionTimestamp(taskAction); endTime != nil {
+				statusReq.Status.EndTime = endTime
+			}
+		}
 		if _, err := c.runClient.UpdateActionStatus(ctx, connect.NewRequest(statusReq)); err != nil {
 			logger.Warnf(ctx, "Failed to update action status in run service for %s: %v", update.ActionID.Name, err)
 		}
+	}
+}
+
+func buildRecordedTaskAction(taskAction *executorv1.TaskAction, shortName string) *workflow.TaskAction {
+	if len(taskAction.Spec.TaskTemplate) == 0 {
+		return nil
+	}
+
+	taskTemplate := &core.TaskTemplate{}
+	if err := proto.Unmarshal(taskAction.Spec.TaskTemplate, taskTemplate); err != nil {
+		return nil
+	}
+	if taskTemplate.Type == "" {
+		taskTemplate.Type = taskAction.Spec.TaskType
+	}
+
+	if shortName == "" {
+		shortName = taskAction.Spec.ShortName
+	}
+	if shortName == "" {
+		shortName = extractShortNameFromTemplate(taskAction.Spec.TaskTemplate)
+	}
+
+	taskSpec := &task.TaskSpec{
+		TaskTemplate: taskTemplate,
+		ShortName:    shortName,
+	}
+
+	var taskID *task.TaskIdentifier
+	if taskTemplate.GetId() != nil && taskTemplate.GetId().GetName() != "" {
+		taskID = &task.TaskIdentifier{Name: taskTemplate.GetId().GetName()}
+	}
+
+	return &workflow.TaskAction{
+		Id:   taskID,
+		Spec: taskSpec,
+	}
+}
+
+func latestPhaseTransitionTimestamp(taskAction *executorv1.TaskAction) *timestamppb.Timestamp {
+	n := len(taskAction.Status.PhaseHistory)
+	if n == 0 {
+		return nil
+	}
+	return timestamppb.New(taskAction.Status.PhaseHistory[n-1].OccurredAt.Time)
+}
+
+func isTerminalPhase(phase common.ActionPhase) bool {
+	switch phase {
+	case common.ActionPhase_ACTION_PHASE_SUCCEEDED,
+		common.ActionPhase_ACTION_PHASE_FAILED,
+		common.ActionPhase_ACTION_PHASE_ABORTED:
+		return true
+	default:
+		return false
 	}
 }
 

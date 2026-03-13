@@ -4,16 +4,20 @@ import (
 	"context"
 	"fmt"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	"google.golang.org/protobuf/proto"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/watch"
 
 	executorv1 "github.com/flyteorg/flyte/v2/executor/api/v1"
 	"github.com/flyteorg/flyte/v2/flytestdlib/fastcheck"
 	"github.com/flyteorg/flyte/v2/flytestdlib/promutils"
 	"github.com/flyteorg/flyte/v2/gen/go/flyteidl2/common"
+	"github.com/flyteorg/flyte/v2/gen/go/flyteidl2/core"
 	"github.com/flyteorg/flyte/v2/gen/go/flyteidl2/workflow"
 	runmocks "github.com/flyteorg/flyte/v2/gen/go/flyteidl2/workflow/workflowconnect/mocks"
 )
@@ -62,10 +66,6 @@ func TestNotifyRunService_DeduplicateRecordAction(t *testing.T) {
 	// Expect RecordAction called exactly once
 	mockClient.On("RecordAction", mock.Anything, mock.Anything).
 		Return(&connect.Response[workflow.RecordActionResponse]{}, nil).Once()
-	// UpdateActionStatus won't be called because phase is UNSPECIFIED
-	// RecordActionEvents will be called twice (once per event)
-	mockClient.On("RecordActionEvents", mock.Anything, mock.Anything).
-		Return(&connect.Response[workflow.RecordActionEventsResponse]{}, nil)
 
 	// First Added event — should call RecordAction
 	c.notifyRunService(ctx, ta, update, watch.Added)
@@ -99,9 +99,6 @@ func TestNotifyRunService_FailedRecordAllowsRetry(t *testing.T) {
 	mockClient.On("RecordAction", mock.Anything, mock.Anything).
 		Return(&connect.Response[workflow.RecordActionResponse]{}, nil).Once()
 
-	mockClient.On("RecordActionEvents", mock.Anything, mock.Anything).
-		Return(&connect.Response[workflow.RecordActionEventsResponse]{}, nil)
-
 	// First event — RecordAction fails, should NOT add to filter
 	c.notifyRunService(ctx, ta, update, watch.Added)
 
@@ -130,13 +127,66 @@ func TestNotifyRunService_NilFilter(t *testing.T) {
 
 	mockClient.On("RecordAction", mock.Anything, mock.Anything).
 		Return(&connect.Response[workflow.RecordActionResponse]{}, nil)
-	mockClient.On("RecordActionEvents", mock.Anything, mock.Anything).
-		Return(&connect.Response[workflow.RecordActionEventsResponse]{}, nil)
 
 	c.notifyRunService(ctx, ta, update, watch.Added)
 	c.notifyRunService(ctx, ta, update, watch.Added)
 
 	mockClient.AssertNumberOfCalls(t, "RecordAction", 2)
+}
+
+func TestNotifyRunService_RecordActionIncludesTaskMetadataAndTerminalEndTime(t *testing.T) {
+	ctx := context.Background()
+
+	mockClient := runmocks.NewInternalRunServiceClient(t)
+	c := &ActionsClient{
+		runClient:   mockClient,
+		subscribers: make(map[string]map[chan *ActionUpdate]struct{}),
+	}
+
+	ta, update := newTestActionUpdate("action-4")
+	update.ParentActionName = "parent-action"
+	update.Phase = common.ActionPhase_ACTION_PHASE_SUCCEEDED
+	update.ShortName = "node_exec_main"
+	endedAt := time.Date(2026, time.March, 10, 19, 23, 14, 0, time.UTC)
+
+	templateBytes, err := proto.Marshal(&core.TaskTemplate{
+		Id:   &core.Identifier{Name: "orchestration_env.run_script"},
+		Type: "actor",
+	})
+	assert.NoError(t, err)
+
+	ta.Spec.ParentActionName = &update.ParentActionName
+	ta.Spec.TaskType = "actor"
+	ta.Spec.ShortName = update.ShortName
+	ta.Spec.TaskTemplate = templateBytes
+	ta.Status.PhaseHistory = []executorv1.PhaseTransition{{
+		Phase:      "Completed",
+		OccurredAt: metav1.NewTime(endedAt),
+	}}
+
+	mockClient.
+		On("RecordAction", mock.Anything, mock.MatchedBy(func(req *connect.Request[workflow.RecordActionRequest]) bool {
+			taskAction := req.Msg.GetTask()
+			return req.Msg.GetParent() == "parent-action" &&
+				taskAction != nil &&
+				taskAction.GetId().GetName() == "orchestration_env.run_script" &&
+				taskAction.GetSpec().GetShortName() == "node_exec_main" &&
+				taskAction.GetSpec().GetTaskTemplate().GetType() == "actor"
+		})).
+		Return(&connect.Response[workflow.RecordActionResponse]{}, nil).
+		Once()
+
+	mockClient.
+		On("UpdateActionStatus", mock.Anything, mock.MatchedBy(func(req *connect.Request[workflow.UpdateActionStatusRequest]) bool {
+			endTime := req.Msg.GetStatus().GetEndTime()
+			return req.Msg.GetStatus().GetPhase() == common.ActionPhase_ACTION_PHASE_SUCCEEDED &&
+				endTime != nil &&
+				endTime.AsTime().UTC().Equal(endedAt)
+		})).
+		Return(&connect.Response[workflow.UpdateActionStatusResponse]{}, nil).
+		Once()
+
+	c.notifyRunService(ctx, ta, update, watch.Added)
 }
 
 func TestBuildTaskActionName(t *testing.T) {

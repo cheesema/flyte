@@ -303,21 +303,27 @@ func (r *actionRepo) ListActions(ctx context.Context, runID *common.RunIdentifie
 	var actions []*models.Action
 	result := query.
 		Order("id ASC").
-		Limit(limit + 1).
 		Find(&actions)
 
 	if result.Error != nil {
 		return nil, "", fmt.Errorf("failed to list actions: %w", result.Error)
 	}
 
-	// Determine next token
-	var nextToken string
-	if len(actions) > limit {
-		actions = actions[:limit]
-		nextToken = fmt.Sprintf("%d", actions[len(actions)-1].ID)
+	filtered := make([]*models.Action, 0, len(actions))
+	for _, action := range actions {
+		if action.GetRunName() == runID.Name {
+			filtered = append(filtered, action)
+		}
 	}
 
-	return actions, nextToken, nil
+	// Determine next token
+	var nextToken string
+	if len(filtered) > limit {
+		nextToken = fmt.Sprintf("%d", filtered[limit-1].ID)
+		filtered = filtered[:limit]
+	}
+
+	return filtered, nextToken, nil
 }
 
 // UpdateActionPhase updates the phase of an action.
@@ -331,7 +337,11 @@ func (r *actionRepo) UpdateActionPhase(ctx context.Context, actionID *common.Act
 		// Clamp ended_at to be at least created_at, matching union cloud behaviour.
 		// K8s timestamps have second-level precision while created_at has microsecond
 		// precision, so for very fast tasks ended_at can appear before created_at.
-		updates["ended_at"] = gorm.Expr("GREATEST(?, created_at)", *endTime)
+		updates["ended_at"] = gorm.Expr(
+			"CASE WHEN ? > created_at THEN ? ELSE created_at END",
+			*endTime,
+			*endTime,
+		)
 	}
 
 	result := r.db.WithContext(ctx).
@@ -651,13 +661,16 @@ func (r *actionRepo) WatchActionUpdates(ctx context.Context, runID *common.RunId
 				if err := r.db.WithContext(ctx).
 					Where("org = ? AND project = ? AND domain = ? AND updated_at > ?",
 						runID.Org, runID.Project, runID.Domain, lastCheck).
+					Where("parent_action_name IS NOT NULL").
 					Find(&actions).Error; err != nil {
 					errs <- err
 					return
 				}
 
 				for _, action := range actions {
-					updates <- action
+					if action.GetRunName() == runID.Name {
+						updates <- action
+					}
 				}
 
 				lastCheck = time.Now()

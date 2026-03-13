@@ -2,10 +2,25 @@ package models
 
 import (
 	"database/sql"
+	"encoding/json"
 	"time"
 
 	"gorm.io/datatypes"
 )
+
+type actionSpecRunEnvelope struct {
+	ActionID      *actionSpecActionID `json:"action_id"`
+	ActionIDCamel *actionSpecActionID `json:"actionId"`
+}
+
+type actionSpecActionID struct {
+	Run      *actionSpecRunRef `json:"run"`
+	RunCamel *actionSpecRunRef `json:"runId"`
+}
+
+type actionSpecRunRef struct {
+	Name string `json:"name"`
+}
 
 // Action represents a workflow action in the database
 // Root actions (where ParentActionName is NULL) represent runs
@@ -37,10 +52,10 @@ type Action struct {
 
 	// Timestamps
 	// CreatedAt is set by the DB (NOW()) on insert — represents action start time.
-	CreatedAt time.Time    `gorm:"not null;default:CURRENT_TIMESTAMP;index:idx_actions_created" db:"created_at"`
-	UpdatedAt time.Time    `gorm:"not null;default:CURRENT_TIMESTAMP;index:idx_actions_updated" db:"updated_at"`
+	CreatedAt time.Time `gorm:"not null;default:CURRENT_TIMESTAMP;index:idx_actions_created" db:"created_at"`
+	UpdatedAt time.Time `gorm:"not null;default:CURRENT_TIMESTAMP;index:idx_actions_updated" db:"updated_at"`
 	// EndedAt is set when the action reaches a terminal phase.
-	EndedAt   sql.NullTime `gorm:"index:idx_actions_ended" db:"ended_at"`
+	EndedAt sql.NullTime `gorm:"index:idx_actions_ended" db:"ended_at"`
 }
 
 // TableName specifies the table name
@@ -55,8 +70,22 @@ func (a *Action) GetRunName() string {
 		return a.Name
 	}
 
-	// TODO: Extract run name from ActionSpec JSON
-	// For now, return empty string as placeholder
+	var spec actionSpecRunEnvelope
+	if err := json.Unmarshal(a.ActionSpec, &spec); err != nil {
+		return ""
+	}
+
+	for _, actionID := range []*actionSpecActionID{spec.ActionID, spec.ActionIDCamel} {
+		if actionID == nil {
+			continue
+		}
+		for _, run := range []*actionSpecRunRef{actionID.Run, actionID.RunCamel} {
+			if run != nil && run.Name != "" {
+				return run.Name
+			}
+		}
+	}
+
 	return ""
 }
 
